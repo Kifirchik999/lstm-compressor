@@ -1,0 +1,66 @@
+{
+  "success": true,
+  "fresh_process_decoder": true,
+  "tests": [
+    {
+      "case": "empty",
+      "input_bytes": 0,
+      "byte_equal": true,
+      "deterministic": true
+    },
+    {
+      "case": "single",
+      "input_bytes": 1,
+      "byte_equal": true,
+      "deterministic": true
+    },
+    {
+      "case": "one_symbol",
+      "input_bytes": 257,
+      "byte_equal": true,
+      "deterministic": true
+    },
+    {
+      "case": "all_bytes",
+      "input_bytes": 256,
+      "byte_equal": true,
+      "deterministic": true
+    },
+    {
+      "case": "binary",
+      "input_bytes": 513,
+      "byte_equal": true,
+      "deterministic": true
+    },
+    {
+      "case": "utf8",
+      "input_bytes": 490,
+      "byte_equal": true,
+      "deterministic": true
+    },
+    {
+      "case": "periodic",
+      "input_bytes": 1000,
+      "byte_equal": true,
+      "deterministic": true
+    },
+    {
+      "case": "short_tail",
+      "input_bytes": 253,
+      "byte_equal": true,
+      "deterministic": true
+    },
+    {
+      "case": "truncated",
+      "rejected": true
+    },
+    {
+      "case": "bad_magic",
+      "rejected": true
+    },
+    {
+      "case": "corrupt_payload",
+      "rejected": true
+    }
+  ]
+}

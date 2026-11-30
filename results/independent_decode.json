@@ -1,0 +1,8 @@
+{
+  "byte_equal": true,
+  "sha256": "581bee9758c531de3795885a1adb331b9c51bfdeefd9a63407815479e22a9072",
+  "original_present_in_decoder_directory": false,
+  "new_process": true,
+  "elapsed_seconds": 42.684754911000255,
+  "stdout": "  decode: 312/1562\n  decode: 624/1562\n  decode: 936/1562\n  decode: 1248/1562\n  decode: 1560/1562\n{\n  \"original_bytes\": 100000,\n  \"sha256\": \"581bee9758c531de3795885a1adb331b9c51bfdeefd9a63407815479e22a9072\",\n  \"seconds\": 41.32563313599985\n}\n"
+}

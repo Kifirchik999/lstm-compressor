@@ -1,0 +1,90 @@
+name: Python 3.10 verification
+
+on:
+  push:
+    paths:
+      - '*.py'
+      - '*.ps1'
+      - '*.bat'
+      - '*.sh'
+      - 'requirements.txt'
+      - 'vendor/**'
+      - 'data/**'
+      - '.github/workflows/verify.yml'
+  pull_request:
+    paths:
+      - '*.py'
+      - '*.ps1'
+      - '*.bat'
+      - '*.sh'
+      - 'requirements.txt'
+      - 'vendor/**'
+      - 'data/**'
+      - '.github/workflows/verify.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: ${{ matrix.os }} / Python 3.10
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.10'
+          cache: pip
+      - name: Windows setup and Python discovery without PATH
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $python = (Get-Command python).Source
+          $savedPath = $env:PATH
+          $savedOverride = $env:LAB_PYTHON
+          try {
+            $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+            $env:LAB_PYTHON = $null
+            $discovered = & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -ProbeOnly
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath "$discovered")) {
+              throw 'Python discovery without PATH failed.'
+            }
+          } finally {
+            $env:PATH = $savedPath
+            $env:LAB_PYTHON = $savedOverride
+          }
+          & cmd.exe /c setup.bat -PythonExe "$python"
+          if ($LASTEXITCODE -ne 0) { throw 'setup.bat failed.' }
+          New-Item -ItemType Directory -Force results/local | Out-Null
+          @{without_path_passed=$true; selected_python="$discovered"} | ConvertTo-Json | Set-Content -Encoding utf8 results/local/python-discovery.json
+      - name: Linux setup
+        if: runner.os != 'Windows'
+        shell: bash
+        run: sh setup.sh
+      - name: Full experiment through run.bat
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: run.bat --no-pause
+      - name: Full experiment
+        if: runner.os != 'Windows'
+        shell: bash
+        run: .venv/bin/python main.py verify --out results/local
+      - name: Preserve verification results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verification-${{ matrix.os }}
+          path: |
+            results/local/
+            results/selftest.json
+          retention-days: 14
