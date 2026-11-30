@@ -11,6 +11,7 @@ on:
       - 'vendor/**'
       - 'data/**'
       - '.github/workflows/verify.yml'
+      - '.gitattributes'
   pull_request:
     paths:
       - '*.py'
@@ -21,6 +22,7 @@ on:
       - 'vendor/**'
       - 'data/**'
       - '.github/workflows/verify.yml'
+      - '.gitattributes'
   workflow_dispatch:
 
 permissions:

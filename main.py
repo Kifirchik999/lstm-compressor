@@ -17,6 +17,7 @@ import codec
 from model import configure_cpu
 
 ROOT = Path(__file__).resolve().parent
+ENWIK5_SHA256 = '581bee9758c531de3795885a1adb331b9c51bfdeefd9a63407815479e22a9072'
 
 
 def sha256(path):
@@ -114,6 +115,10 @@ class Tee:
 
 def benchmark(args):
     input_file = Path(args.input).resolve()
+    input_digest = sha256(input_file)
+    if input_file == (ROOT / 'data' / 'enwik5').resolve():
+        if input_file.stat().st_size != 100000 or input_digest != ENWIK5_SHA256:
+            raise ValueError('Bundled enwik5 is not the original 100000 bytes; restore it from the repository.')
     folder = Path(args.out).resolve()
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / 'benchmark.log').open('w', encoding='utf-8') as log:
@@ -121,7 +126,7 @@ def benchmark(args):
             info = dict(python=sys.version, torch=torch.__version__,
                         platform=platform.platform(), processor=platform.processor(),
                         logical_cpus=os.cpu_count(), torch_threads=1,
-                        input_sha256=sha256(input_file), input_bytes=input_file.stat().st_size,
+                        input_sha256=input_digest, input_bytes=input_file.stat().st_size,
                         source_commit='7596c6375bdfbef8e9131c725962cbffb5f5796a',
                         measurements=[])
             print(json.dumps({k: v for k, v in info.items() if k != 'measurements'}, indent=2))

@@ -1,0 +1,7 @@
+# Keep the test input and verification archives byte-for-byte on every OS.
+* -text
+data/enwik5 binary
+*.nac binary
+*.dat binary
+*.restored binary
+*.pdf binary
