@@ -107,6 +107,11 @@ def process(data, vocab, coder, compress, config, progress=False):
     state = (torch.zeros(1, batch, config['hidden']),
              torch.zeros(1, batch, config['hidden']),
              torch.zeros(1, batch, config['hidden'] // 4))
+    training_steps = split - 1
+    report_every = max(1, (training_steps + 99) // 100)
+    if progress:
+        print(f"  Model: LSTM({config['hidden']}) + GRU({config['hidden'] // 4})", flush=True)
+        print(f"  Online training: {training_steps} steps, batch={batch}", flush=True)
     for pos in range(1, split):
         lr = 0.0001 + (0.005 - 0.0001) * (1.0 - (pos - 1) / split)
         optimizer.param_groups[0]['lr'] = lr
@@ -129,7 +134,10 @@ def process(data, vocab, coder, compress, config, progress=False):
         model.observe(targets, mask)
         state = tuple(value.detach() for value in state)
         x = torch.cat((x[:, 1:], target[:, None]), dim=1)
-        if progress and pos % max(1, split // 5) == 0:
-            print(f"  {'encode' if compress else 'decode'}: {pos}/{split - 1}", flush=True)
+        if progress and (pos == 1 or pos % report_every == 0 or pos == training_steps):
+            percent = 100.0 * pos / training_steps
+            mean_loss = loss.item() / sum(mask)
+            print(f"  {'encode' if compress else 'decode'}: step {pos}/{training_steps}"
+                  f" | {percent:6.2f}% | loss={mean_loss:.4f}", flush=True)
     if compress:
         coder.finish()
