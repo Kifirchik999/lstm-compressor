@@ -47,7 +47,7 @@ jobs:
           assert not (clean / 'result').exists()
           (source / 'clean-path.txt').write_text(str(clean), encoding='utf-8')
           if os.name == 'nt':
-              subprocess.run(['cmd.exe', '/d', '/c', f'call "{clean / "run.bat"}"'], cwd=clean.parent, check=True, timeout=1200)
+              subprocess.run(f'cmd.exe /d /c call "{clean / "run.bat"}"', cwd=clean.parent, check=True, timeout=1200)
           else:
               subprocess.run(['python', '-m', 'venv', str(clean / '.venv')], check=True)
               py = clean / '.venv' / 'bin' / 'python'
@@ -63,7 +63,7 @@ jobs:
           clean = pathlib.Path('clean-path.txt').read_text(encoding='utf-8')
           clean = pathlib.Path(clean)
           if os.name == 'nt':
-              command = ['cmd.exe', '/d', '/c', f'call "{clean / "run.bat"}" compare']
+              command = f'cmd.exe /d /c call "{clean / "run.bat"}" compare'
           else:
               command = [str(clean / '.venv/bin/python'), '-u', str(clean / 'main.py'), 'compare']
           subprocess.run(command, cwd=clean.parent, check=True, timeout=1800)
@@ -133,7 +133,7 @@ jobs:
               shutil.copy2(clean/'run.bat', failure/'run.bat')
               shutil.copy2(clean/'setup.bat', failure/'setup.bat')
               env = dict(os.environ, LAB_PYTHON=str(failure/'missing-python.exe'))
-              failed = subprocess.run(['cmd.exe', '/d', '/c', f'call "{failure / "run.bat"}"'], cwd=clean.parent, env=env, capture_output=True, timeout=60)
+              failed = subprocess.run(f'cmd.exe /d /c call "{failure / "run.bat"}"', cwd=clean.parent, env=env, capture_output=True, timeout=60)
               assert failed.returncode != 0
               assert b'Python 3.10 was not found' in failed.stdout
       - name: Collect verification output
