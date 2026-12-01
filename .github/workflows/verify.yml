@@ -1,28 +1,10 @@
-name: Python 3.10 verification
+name: Clean lab launch on Python 3.10
 
 on:
   push:
-    paths:
-      - '*.py'
-      - '*.ps1'
-      - '*.bat'
-      - '*.sh'
-      - 'requirements.txt'
-      - 'vendor/**'
-      - 'data/**'
-      - '.github/workflows/verify.yml'
-      - '.gitattributes'
+    paths: ['*.py', '*.bat', 'requirements.txt', 'enwik5', '.github/workflows/verify.yml', '.gitattributes']
   pull_request:
-    paths:
-      - '*.py'
-      - '*.ps1'
-      - '*.bat'
-      - '*.sh'
-      - 'requirements.txt'
-      - 'vendor/**'
-      - 'data/**'
-      - '.github/workflows/verify.yml'
-      - '.gitattributes'
+    paths: ['*.py', '*.bat', 'requirements.txt', 'enwik5', '.github/workflows/verify.yml', '.gitattributes']
   workflow_dispatch:
 
 permissions:
@@ -30,63 +12,144 @@ permissions:
 
 jobs:
   verify:
-    name: ${{ matrix.os }} / Python 3.10
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [windows-latest, ubuntu-latest]
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
       PIP_DISABLE_PIP_VERSION_CHECK: '1'
+      LAB_NO_PAUSE: '1'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.10'
           cache: pip
-      - name: Windows setup and Python discovery without PATH
-        if: runner.os == 'Windows'
-        shell: pwsh
+      - name: Extract a clean delivery copy and run from another directory
+        shell: python
         run: |
-          $python = (Get-Command python).Source
-          $savedPath = $env:PATH
-          $savedOverride = $env:LAB_PYTHON
-          try {
-            $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
-            $env:LAB_PYTHON = $null
-            $discovered = & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -ProbeOnly
-            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath "$discovered")) {
-              throw 'Python discovery without PATH failed.'
-            }
-          } finally {
-            $env:PATH = $savedPath
-            $env:LAB_PYTHON = $savedOverride
-          }
-          & cmd.exe /c setup.bat -PythonExe "$python"
-          if ($LASTEXITCODE -ne 0) { throw 'setup.bat failed.' }
-          New-Item -ItemType Directory -Force results/local | Out-Null
-          @{without_path_passed=$true; selected_python="$discovered"} | ConvertTo-Json | Set-Content -Encoding utf8 results/local/python-discovery.json
-      - name: Linux setup
-        if: runner.os != 'Windows'
-        shell: bash
-        run: sh setup.sh
-      - name: Full experiment through run.bat
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: run.bat --no-pause
-      - name: Full experiment
-        if: runner.os != 'Windows'
-        shell: bash
-        run: .venv/bin/python main.py verify --out results/local
-      - name: Preserve verification results
+          import os, pathlib, shutil, subprocess, zipfile
+          source = pathlib.Path(os.environ['GITHUB_WORKSPACE'])
+          clean = pathlib.Path(os.environ['RUNNER_TEMP']) / 'Лабораторная (проверка)' / 'lstm-compressor'
+          clean.mkdir(parents=True)
+          names = ['README.md', 'setup.bat', 'run.bat', 'requirements.txt', 'main.py', 'model.py', 'codec.py', 'ArithmeticCoder.py', 'baseline.py', 'enwik5', 'presentation.pdf']
+          archive = source / 'lab-delivery.zip'
+          with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as z:
+              for name in names:
+                  z.write(source / name, name)
+          with zipfile.ZipFile(archive) as z:
+              z.extractall(clean)
+          assert not (clean / '.venv').exists()
+          assert not (clean / 'result').exists()
+          (source / 'clean-path.txt').write_text(str(clean), encoding='utf-8')
+          if os.name == 'nt':
+              subprocess.run(['cmd.exe', '/d', '/c', f'call "{clean / "run.bat"}"'], cwd=clean.parent, check=True, timeout=1200)
+          else:
+              subprocess.run(['python', '-m', 'venv', str(clean / '.venv')], check=True)
+              py = clean / '.venv' / 'bin' / 'python'
+              subprocess.run([str(py), '-m', 'pip', 'install', '-r', str(clean / 'requirements.txt')], check=True, timeout=900)
+              subprocess.run([str(py), '-u', str(clean / 'main.py')], cwd=clean.parent, check=True, timeout=600)
+          assert (clean / 'result/improved.restored').read_bytes() == (clean / 'enwik5').read_bytes()
+          assert (clean / 'enwik5').stat().st_size == 100000
+          assert (clean / 'result/improved.nac').stat().st_size == 30250
+      - name: Full baseline comparison through the delivered launcher
+        shell: python
+        run: |
+          import os, pathlib, subprocess, json
+          clean = pathlib.Path('clean-path.txt').read_text(encoding='utf-8')
+          clean = pathlib.Path(clean)
+          if os.name == 'nt':
+              command = ['cmd.exe', '/d', '/c', f'call "{clean / "run.bat"}" compare']
+          else:
+              command = [str(clean / '.venv/bin/python'), '-u', str(clean / 'main.py'), 'compare']
+          subprocess.run(command, cwd=clean.parent, check=True, timeout=1800)
+          result = json.loads((clean / 'result/benchmark.json').read_text())
+          assert result['criteria']['all_pass'], result['criteria']
+      - name: File types, errors, isolated decoder and contribution of changes
+        shell: python
+        run: |
+          import importlib.util, json, os, pathlib, random, shutil, subprocess, sys, tempfile
+          clean = pathlib.Path(pathlib.Path('clean-path.txt').read_text(encoding='utf-8'))
+          py = clean / ('.venv/Scripts/python.exe' if os.name == 'nt' else '.venv/bin/python')
+          script = r'''
+          import hashlib, json, pathlib, random, shutil, subprocess, sys, tempfile
+          root = pathlib.Path(sys.argv[1])
+          sys.path.insert(0, str(root))
+          import codec, main
+          checks = []
+          rng = random.Random(2026)
+          cases = {'empty': b'', 'single': b'\xff', 'one_symbol': b'Z'*257,
+                   'all_bytes': bytes(range(256)), 'binary': bytes(rng.randrange(256) for _ in range(513)),
+                   'utf8': ('Привет, мир! Ә Ғ Қ Ң Ө Ұ Ү Һ І.\n'*7).encode(),
+                   'periodic': b'ABACABAD\x00\xff'*100, 'short_tail': b'hello world'*23}
+          with tempfile.TemporaryDirectory() as temp:
+              folder = pathlib.Path(temp)
+              source, archive, restored = [folder / n for n in ('input.bin', 'file.nac', 'restored.bin')]
+              for name, data in cases.items():
+                  source.write_bytes(data)
+                  cfg = dict(codec.DEFAULT, hidden=24, embedding=8, batch=8)
+                  codec.compress(source, archive, cfg)
+                  first = archive.read_bytes()
+                  codec.decompress(archive, restored)
+                  assert restored.read_bytes() == data, name
+                  codec.compress(source, archive, cfg)
+                  assert archive.read_bytes() == first, name
+                  checks.append(name)
+              for name, bad in [('truncated', first[:-1]), ('bad_magic', b'FAIL'+first[4:]), ('corrupt_payload', first[:-1]+bytes([first[-1]^1]))]:
+                  archive.write_bytes(bad)
+                  try:
+                      codec.decompress(archive, restored)
+                  except (ValueError, EOFError):
+                      checks.append(name)
+                  else:
+                      raise AssertionError(name)
+              for name in ('main.py', 'model.py', 'codec.py', 'ArithmeticCoder.py'):
+                  shutil.copy2(root/name, folder/name)
+              assert not (folder/'enwik5').exists()
+              subprocess.run([sys.executable, str(folder/'main.py'), 'decompress', str(root/'result/improved.nac'), str(restored)], cwd=folder, check=True)
+              assert restored.read_bytes() == (root/'enwik5').read_bytes()
+              before = source.read_bytes()
+              rejected = subprocess.run([sys.executable, str(root/'main.py'), 'compress', str(source), str(source)], cwd=folder, capture_output=True)
+              assert rejected.returncode != 0 and source.read_bytes() == before
+              source.write_bytes(bytes(range(256))*3)
+              subprocess.run([sys.executable, str(root/'main.py'), 'compress', str(source), str(archive)], cwd=folder, check=True)
+              subprocess.run([sys.executable, str(root/'main.py'), 'decompress', str(archive), str(restored)], cwd=folder, check=True)
+              assert source.read_bytes() == restored.read_bytes()
+          rows = []
+          for name, memory, auxiliary in [('without_memory', False, True), ('without_auxiliary', True, False)]:
+              rows.append(main.measure(root/'enwik5', root/'result', name, memory, auxiliary))
+          (root/'result/ablation.json').write_text(json.dumps(rows, indent=2), encoding='utf-8')
+          (root/'result/checks.json').write_text(json.dumps(dict(success=True, tests=checks, isolated_decoder=True, cli_binary_roundtrip=True, input_overwrite_rejected=True, sha256=hashlib.sha256((root/'enwik5').read_bytes()).hexdigest()), indent=2), encoding='utf-8')
+          print('ALL CHECKS PASSED', flush=True)
+          '''
+          subprocess.run([str(py), '-u', '-c', script, str(clean)], check=True, timeout=1200)
+          if os.name == 'nt':
+              failure = clean.parent / 'ошибка установки'
+              failure.mkdir()
+              shutil.copy2(clean/'run.bat', failure/'run.bat')
+              shutil.copy2(clean/'setup.bat', failure/'setup.bat')
+              env = dict(os.environ, LAB_PYTHON=str(failure/'missing-python.exe'))
+              failed = subprocess.run(['cmd.exe', '/d', '/c', f'call "{failure / "run.bat"}"'], cwd=clean.parent, env=env, capture_output=True, timeout=60)
+              assert failed.returncode != 0
+              assert b'Python 3.10 was not found' in failed.stdout
+      - name: Collect verification output
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        shell: python
+        run: |
+          import pathlib, shutil
+          if pathlib.Path('clean-path.txt').exists():
+              clean = pathlib.Path(pathlib.Path('clean-path.txt').read_text(encoding='utf-8'))
+              if (clean/'result').exists():
+                  shutil.copytree(clean/'result', 'verification-output', dirs_exist_ok=True)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
         with:
-          name: verification-${{ matrix.os }}
+          name: lab-${{ matrix.os }}
           path: |
-            results/local/
-            results/selftest.json
+            verification-output/
+            lab-delivery.zip
           retention-days: 14

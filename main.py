@@ -1,4 +1,4 @@
-"""Общий скрипт: обучение при кодировании, декодирование и сравнение."""
+"""Запуск лабораторной: сжать, восстановить, проверить; сравнить с baseline."""
 import argparse
 import contextlib
 import hashlib
@@ -34,21 +34,32 @@ def require_distinct(source, target):
     Path(target).parent.mkdir(parents=True, exist_ok=True)
 
 
-def measure(input_file, folder, name, memory, auxiliary=True):
+def check_input(path):
+    path = Path(path).resolve()
+    digest = sha256(path)
+    if path == (ROOT / 'enwik5').resolve():
+        if path.stat().st_size != 100000 or digest != ENWIK5_SHA256:
+            raise ValueError('enwik5 must contain the original 100000 bytes; extract a clean copy.')
+    return path
+
+
+def measure(input_file, folder, name, memory, auxiliary=True, stages=False):
     archive = folder / (name + '.nac')
     restored = folder / (name + '.restored')
     config = dict(codec.DEFAULT, memory=memory, auxiliary=auxiliary)
-    print(f'\n{name}: compress', flush=True)
+    print('1/3 COMPRESS: enwik5 -> result/improved.nac' if stages else f'\n{name}: compress', flush=True)
     start = time.perf_counter()
     info = codec.compress(input_file, archive, config, progress=True)
     encode_time = time.perf_counter() - start
-    print(f'{name}: decompress', flush=True)
+    print('2/3 DECOMPRESS: result/improved.nac -> result/improved.restored' if stages else f'{name}: decompress', flush=True)
     start = time.perf_counter()
     codec.decompress(archive, restored, progress=True)
     decode_time = time.perf_counter() - start
     equal = input_file.read_bytes() == restored.read_bytes()
     if not equal:
         raise RuntimeError(name + ': byte mismatch')
+    if stages:
+        print('3/3 CHECK: restored bytes are identical to enwik5', flush=True)
     result = dict(name=name, original_bytes=input_file.stat().st_size,
                   compressed_bytes=archive.stat().st_size, **info,
                   encode_seconds=encode_time, decode_seconds=decode_time,
@@ -61,7 +72,7 @@ def measure(input_file, folder, name, memory, auxiliary=True):
 
 def measure_baseline(input_file, folder):
     # Сам исходный файл преподавателя не редактируется.
-    spec = importlib.util.spec_from_file_location('teacher_baseline', ROOT / 'vendor' / 'baseline.py')
+    spec = importlib.util.spec_from_file_location('teacher_baseline', ROOT / 'baseline.py')
     module = importlib.util.module_from_spec(spec)
     # Исходный код ищет params.json в cwd. Изолируем его от случайных настроек.
     import tempfile
@@ -114,12 +125,11 @@ class Tee:
 
 
 def benchmark(args):
-    input_file = Path(args.input).resolve()
+    input_file = check_input(args.input)
     input_digest = sha256(input_file)
-    if input_file == (ROOT / 'data' / 'enwik5').resolve():
-        if input_file.stat().st_size != 100000 or input_digest != ENWIK5_SHA256:
-            raise ValueError('Bundled enwik5 is not the original 100000 bytes; restore it from the repository.')
     folder = Path(args.out).resolve()
+    if folder == input_file or folder in input_file.parents:
+        raise ValueError('Use a separate output directory, for example result.')
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / 'benchmark.log').open('w', encoding='utf-8') as log:
         with contextlib.redirect_stdout(Tee(sys.stdout, log)):
@@ -134,9 +144,6 @@ def benchmark(args):
                              lambda: measure(input_file, folder, 'improved', True)]:
                 info['measurements'].append(function())
                 save_json(folder / 'benchmark.json', info)
-            if not args.skip_ablation:
-                info['measurements'].append(measure(input_file, folder, 'without_memory', False))
-                info['measurements'].append(measure(input_file, folder, 'without_auxiliary', True, False))
             baseline, improved = info['measurements'][:2]
             gain = baseline['compressed_bytes'] / improved['compressed_bytes'] - 1
             encode_growth = improved['encode_seconds'] / baseline['encode_seconds'] - 1
@@ -150,56 +157,56 @@ def benchmark(args):
             info['criteria']['all_pass'] = all(info['criteria'][key] for key in
                                                ('compression_pass', 'time_pass', 'lossless_pass'))
             save_json(folder / 'benchmark.json', info)
+            summary = summary_text(info['measurements'])
+            summary += f'Compression-ratio gain: {gain * 100:.3f}% (required >= 10%)\n'
+            summary += f'Total-time change: {total_growth * 100:+.2f}% (allowed <= +50%)\n'
+            summary += 'Requirements: ' + ('PASS' if info['criteria']['all_pass'] else 'FAIL') + '\n'
+            (folder / 'result.txt').write_text(summary, encoding='utf-8')
+            print('\n' + summary, flush=True)
             print('\nCRITERIA: ' + json.dumps(info['criteria'], ensure_ascii=False), flush=True)
             if not info['criteria']['all_pass']:
                 raise RuntimeError('One or more laboratory criteria were not met; see benchmark.json')
 
 
-def verify_independent_decode(folder, original_file):
-    import shutil
-    import subprocess
-    import tempfile
-    folder = Path(folder).resolve()
-    original = Path(original_file).read_bytes()
-    with tempfile.TemporaryDirectory() as temp:
-        isolated = Path(temp)
-        for name in ('main.py', 'model.py', 'codec.py', 'ArithmeticCoder.py'):
-            shutil.copy2(ROOT / name, isolated / name)
-        completed = subprocess.run(
-            [sys.executable, str(isolated / 'main.py'), 'decompress',
-             str(folder / 'improved.nac'), str(isolated / 'restored.bin')],
-            cwd=isolated, check=True, capture_output=True, text=True, timeout=1800)
-        restored = (isolated / 'restored.bin').read_bytes()
-        if restored != original:
-            raise RuntimeError('Independent decoder: byte mismatch')
-        result = dict(byte_equal=True, new_process=True,
-                      original_present_in_decoder_directory=False,
-                      sha256=hashlib.sha256(restored).hexdigest(), stdout=completed.stdout)
-        save_json(folder / 'independent_decode.json', result)
-        print('INDEPENDENT DECODE PASSED', flush=True)
+def summary_text(rows):
+    text = 'Model | Input bytes | Archive bytes | Ratio | Encode s | Decode s | Total s\n'
+    for r in rows:
+        text += (f"{r['name']} | {r['original_bytes']} | {r['compressed_bytes']} | "
+                 f"{r['compression_ratio']:.4f} | {r['encode_seconds']:.2f} | "
+                 f"{r['decode_seconds']:.2f} | {r['total_seconds']:.2f}\n")
+    return text
+
+
+def demo():
+    source = check_input(ROOT / 'enwik5')
+    folder = ROOT / 'result'
+    folder.mkdir(exist_ok=True)
+    with (folder / 'run.log').open('w', encoding='utf-8') as log:
+        with contextlib.redirect_stdout(Tee(sys.stdout, log)):
+            row = measure(source, folder, 'improved', True, stages=True)
+            summary = summary_text([row])
+            summary += 'Byte-for-byte comparison: PASS\nSHA-256: ' + row['sha256'] + '\n'
+            summary += 'Archive: result/improved.nac\nRestored file: result/improved.restored\n'
+            (folder / 'result.txt').write_text(summary, encoding='utf-8')
+            save_json(folder / 'run.json', row)
+            print('\n' + summary, flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description='Учебный байтовый нейросетевой архиватор, Python 3.10')
-    sub = parser.add_subparsers(dest='command', required=True)
+    sub = parser.add_subparsers(dest='command')
     for name in ('compress', 'decompress'):
         command = sub.add_parser(name)
         command.add_argument('input')
         command.add_argument('output')
-    for name in ('benchmark', 'verify'):
-        command = sub.add_parser(name)
-        command.add_argument('--input', default=str(ROOT / 'data' / 'enwik5'))
-        command.add_argument('--out', default=str(ROOT / 'results' / 'local'))
-        command.add_argument('--skip-ablation', action='store_true')
-    sub.add_parser('selftest')
+    command = sub.add_parser('compare', help='Compare baseline and modified model on the same CPU')
+    command.add_argument('--input', default=str(ROOT / 'enwik5'))
+    command.add_argument('--out', default=str(ROOT / 'result'))
     args = parser.parse_args()
-    if args.command in ('benchmark', 'verify'):
+    if args.command is None:
+        demo()
+    elif args.command == 'compare':
         benchmark(args)
-        if args.command == 'verify':
-            verify_independent_decode(args.out, args.input)
-    elif args.command == 'selftest':
-        import selftest
-        selftest.run()
     else:
         require_distinct(args.input, args.output)
         start = time.perf_counter()
