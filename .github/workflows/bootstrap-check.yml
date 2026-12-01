@@ -1,0 +1,83 @@
+name: One-time Windows bootstrap check
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  bootstrap:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      LAB_NO_PAUSE: '1'
+      PYTHONUTF8: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: No Python in PATH - download, install and run the actual lab
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $clean = Join-Path $env:RUNNER_TEMP 'Лабораторная (bootstrap)'
+          New-Item -ItemType Directory -Force $clean, 'verification-output' | Out-Null
+          Get-ChildItem -LiteralPath $env:GITHUB_WORKSPACE -File | Copy-Item -Destination $clean
+          $beforeUserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          $beforeMachinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'bootstrap-profile'
+          $env:TEMP = Join-Path $env:RUNNER_TEMP 'bootstrap-temp'
+          $env:TMP = $env:TEMP
+          New-Item -ItemType Directory -Force $env:LOCALAPPDATA, $env:TEMP | Out-Null
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          $env:pythonLocation = $null
+          $env:LAB_PYTHON = $null
+          $out = Join-Path $env:GITHUB_WORKSPACE 'verification-output/first-run.log'
+          $err = Join-Path $env:GITHUB_WORKSPACE 'verification-output/first-run.err'
+          $p = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList @('/d', '/c', ('call "' + $clean + '\run.bat"')) -WorkingDirectory $env:RUNNER_TEMP -Wait -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError $err
+          Get-Content -LiteralPath $out -Tail 35
+          Get-Content -LiteralPath $err -Tail 20
+          if ($p.ExitCode -ne 0) { throw "run.bat failed: $($p.ExitCode)" }
+          if (-not (Select-String -LiteralPath $out -SimpleMatch 'Downloading the official Python 3.10.11 installer')) { throw 'Download branch was not exercised.' }
+          $py = Join-Path $env:LOCALAPPDATA 'Programs/Python/Python310/python.exe'
+          if (-not (Test-Path -LiteralPath $py)) { throw 'Python was not installed at the requested path.' }
+          & $py -c "import sys; assert sys.version_info[:3] == (3, 10, 11)"
+          if ($LASTEXITCODE -ne 0) { throw 'Installed Python version mismatch.' }
+          $venv = Join-Path $clean '.venv/Scripts/python.exe'
+          & $venv -c "from pathlib import Path; import sys; p=Path(sys.argv[1]); assert (p/'enwik5').read_bytes() == (p/'result/improved.restored').read_bytes(); assert (p/'enwik5').stat().st_size == 100000" $clean
+          if ($LASTEXITCODE -ne 0) { throw 'Byte comparison failed.' }
+          if ($beforeUserPath -ne [Environment]::GetEnvironmentVariable('Path', 'User')) { throw 'User PATH was changed.' }
+          if ($beforeMachinePath -ne [Environment]::GetEnvironmentVariable('Path', 'Machine')) { throw 'Machine PATH was changed.' }
+          Copy-Item -LiteralPath (Join-Path $clean 'result/result.txt'), (Join-Path $clean 'result/run.json') -Destination 'verification-output'
+          'BOOTSTRAP AND LOSSLESS ROUNDTRIP PASSED'
+      - name: Reuse installed Python and handle download failure
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $clean = Join-Path $env:RUNNER_TEMP 'Лабораторная (bootstrap)'
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'bootstrap-profile'
+          $env:TEMP = Join-Path $env:RUNNER_TEMP 'bootstrap-temp'
+          $env:TMP = $env:TEMP
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          $env:pythonLocation = $null
+          $env:LAB_PYTHON = $null
+          $out = Join-Path $env:GITHUB_WORKSPACE 'verification-output/reuse.log'
+          $err = Join-Path $env:GITHUB_WORKSPACE 'verification-output/reuse.err'
+          $p = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList @('/d', '/c', ('call "' + $clean + '\setup.bat" --no-pause')) -WorkingDirectory $env:RUNNER_TEMP -Wait -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError $err
+          if ($p.ExitCode -ne 0) { Get-Content $out; Get-Content $err; throw 'Reuse failed.' }
+          if (Select-String -LiteralPath $out -SimpleMatch 'Downloading the official') { throw 'Existing Python was downloaded again.' }
+          $failure = Join-Path $env:RUNNER_TEMP 'bootstrap-failure'
+          New-Item -ItemType Directory -Force $failure | Out-Null
+          Copy-Item -LiteralPath (Join-Path $clean 'run.bat') -Destination $failure
+          $batch = [IO.File]::ReadAllText((Join-Path $clean 'setup.bat')).Replace('https://www.python.org/ftp/python/3.10.11/python-3.10.11-amd64.exe', 'http://127.0.0.1:9/python.exe')
+          [IO.File]::WriteAllText((Join-Path $failure 'setup.bat'), $batch, [Text.Encoding]::ASCII)
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'empty-python-profile'
+          New-Item -ItemType Directory -Force $env:LOCALAPPDATA | Out-Null
+          $out = Join-Path $env:GITHUB_WORKSPACE 'verification-output/download-failure.log'
+          $err = Join-Path $env:GITHUB_WORKSPACE 'verification-output/download-failure.err'
+          $p = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList @('/d', '/c', ('call "' + $failure + '\run.bat"')) -WorkingDirectory $env:RUNNER_TEMP -Wait -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError $err
+          if ($p.ExitCode -eq 0) { throw 'A failed download was accepted.' }
+          if (-not (Select-String -LiteralPath $out -SimpleMatch 'Could not download or verify Python')) { Get-Content $out; Get-Content $err; throw 'Missing download failure message.' }
+          if (Test-Path -LiteralPath (Join-Path $failure '.venv')) { throw 'Failure continued into environment creation.' }
+          'PYTHON REUSE AND DOWNLOAD FAILURE HANDLING PASSED'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: windows-python-bootstrap
+          path: verification-output/
